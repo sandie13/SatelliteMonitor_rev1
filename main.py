@@ -120,7 +120,7 @@ try:
     # Загружаем полный каталог один раз при запуске.
     ts = load.timescale()
     satellites = []
-    for row in db["satellites"].find({}, {"omm": 1}).sort("_id", 1):
+    for row in db["satellites"].find({"inactive": {"$ne": True}}, {"omm": 1}).sort("_id", 1):
         try:
             satellites.append(EarthSatellite.from_omm(ts, row["omm"]))
         except Exception as exc:

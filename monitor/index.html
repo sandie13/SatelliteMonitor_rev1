@@ -7,6 +7,8 @@
 <link rel="stylesheet" href="/style.css">
 <header>
   <div class="brand"><svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="11"/><ellipse cx="20" cy="20" rx="21" ry="7" transform="rotate(-39 20 20)"/><circle cx="34" cy="7" r="3" fill="currentColor"/></svg>Satellite Monitor</div>
+  <button id="syncButton" popovertarget="syncPanel" aria-label="Синхронизация каталога"><svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 0 1 16-5l2 3M21 4v5h-5M21 13A9 9 0 0 1 5 18l-2-3M3 20v-5h5"/></svg><span>Каталог</span></button>
+  <div id="syncPanel" popover><strong>Синхронизация с CelesTrak</strong><div id="syncInfo">Проверка…</div></div>
   <div id="status">Загрузка каталога…</div><time id="clock"></time>
 </header>
 <main>

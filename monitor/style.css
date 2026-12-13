@@ -105,3 +105,14 @@ summary{font-size:13px;color:var(--a);cursor:pointer}
 #bins tr>*:first-child{text-align:left;color:var(--soft);width:40%}
 #pickHint{margin:6px 0}
 @media(max-width:370px){nav{padding:0 6px}nav button{font-size:13px}}
+#syncButton{font-size:13px;height:31px;padding:0 9px;color:var(--soft);background:transparent}
+#syncButton svg{width:15px;height:15px}
+#syncButton.ok svg{color:#80bd98}
+#syncButton.warn{color:#ffc36a}
+#syncButton.running svg{animation:rotate 1.8s linear infinite}
+@keyframes rotate{to{transform:rotate(360deg)}}
+#syncPanel{position:fixed;inset:49px 20px auto auto;margin:0;width:min(365px,94vw);padding:17px;border-radius:7px;border:1px solid #394554;background:var(--panel);color:inherit;box-shadow:0 14px 36px #0005}
+#syncInfo .line{font-size:13px;padding:6px 0;border-top:1px solid var(--line)}
+#syncInfo .line span{color:var(--soft)}
+#syncInfo .warn{color:#ffc36a}
+@media(max-width:800px){#syncButton span{display:none}#syncButton{padding:0 6px}#syncPanel{right:3vw}}

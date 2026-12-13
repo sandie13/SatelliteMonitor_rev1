@@ -11,6 +11,7 @@ function toast(message){
   timer=setTimeout(()=>$('toast').hidden=true,4200);
 }
 async function get(path){
+  if(/^\/(orbit|forecast|track)\?/.test(path))path+='&version='+version;
   const res=await fetch(path,{signal:AbortSignal.timeout(25000)});
   if(!res.ok)throw Error(res.status);
   return res.json();
@@ -271,15 +272,46 @@ function downloadCsv(header,data,stem){
   link.download=stem+'-'+epoch+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),3000);
 };
 let source,version,first=true;
+function applyCatalog(catalog){
+  const fresh=catalog.rows.map(([id,name,designation,time,period,inc,ecc])=>({id,name,designation,time,period,inc,ecc,group:classify(name)}));
+  const index=new Map(fresh.map(s=>[s.id,s]));
+  if(version){
+    const hadForecast=!!forecast;
+    clearForecast();
+    for(const [id,item] of selected){
+      if(index.has(id))selected.set(id,{s:index.get(id),color:item.color});
+      else selected.delete(id);
+    }
+    active=index.get(active?.id)||[...selected.values()].at(-1)?.s;
+    if(!active)$('history').hidden=true;
+    $('tooltip').hidden=true;
+    toast(hadForecast?'Каталог обновлён. Рассчитайте прогноз заново.':'Орбитальные данные обновлены');
+  }
+  satellites=fresh;byId=index;
+  source=catalog.source;version=catalog.version;
+}
+function showSync(status,old){
+  const label={waiting:'Ожидание проверки',running:'Синхронизация…',ok:'Синхронизация завершена',error:'Сбой синхронизации'};
+  const stamp=t=>t?date(t)+' '+utc(t):'Нет данных';
+  const line=(name,value)=>'<div class="line"><span>'+name+'</span>'+value+'</div>';
+  $('syncButton').className=status.warning?'warn':status.state;
+  $('syncButton').querySelector('span').textContent=status.warning?'Сбой обновления':status.state==='running'?'Обновление…':'Каталог';
+  $('syncInfo').innerHTML='<p>'+label[status.state]+' · каждые 6 часов</p>'+
+    (status.warning?'<p class="warn">'+esc(status.warning)+'</p>':'')+
+    line('Последняя, UTC',stamp(status.last))+line('Следующая, UTC',status.state==='running'?'После завершения':stamp(status.next))+
+    line('Объектов в каталоге',fmt(satellites.length))+line('Эпоха отличается > 7 дней',fmt(old))+
+    (status.counts?'<p>Последняя успешная синхронизация</p>'+
+      line('Новые',fmt(status.counts.added))+line('Обновлены',fmt(status.counts.updated))+
+      line('Стали неактивными',fmt(status.counts.inactive))+line('Сохранены более свежие',fmt(status.counts.retained)):'');
+}
 async function refresh(){
   try{
-    if(!satellites.length){
-      const catalog=await get('/catalog');source=catalog.source;version=catalog.version;
-      satellites=catalog.rows.map(([id,name,designation,time,period,inc,ecc])=>({id,name,designation,time,period,inc,ecc,group:classify(name)}));
-      byId=new Map(satellites.map(s=>[s.id,s]));
+    const [data,status]=await Promise.all([get('/positions'),get('/sync')]);
+    if(data.version!==version){
+      const catalog=await get('/catalog');
+      if(catalog.version!==data.version||catalog.rows.length!==data.rows.length)return;
+      applyCatalog(catalog);
     }
-    const data=await get('/positions');
-    if(data.version!==version||data.rows.length!==satellites.length) return location.reload();
     epoch=data.time;
     let count=0,old=0;
     satellites.forEach((s,i)=>{
@@ -287,6 +319,7 @@ async function refresh(){
       if(s.pos)count++;
       if(Math.abs(epoch-Date.parse(s.time+'Z')/1000)>7*86400)old++;
     });
+    showSync(status,old);
     $('clock').textContent=utc(epoch)+' UTC';
     $('status').className='live';$('status').textContent=fmt(count)+' объектов · '+date(epoch);
     $('source').textContent=source+' · Каталог '+fmt(satellites.length)+' · Без координат '+(satellites.length-count)+'. Расчёт каждые 5 с. На карте близкие маркеры прорежены. Линия — мгновенная орбита.'+(old?' Эпоха элементов отличается более чем на 7 дней у '+fmt(old)+' объектов. Прогноз менее надёжен.':'');
@@ -297,6 +330,7 @@ async function refresh(){
     for(const item of selected.values())if(!item.time||epoch-item.time>=15)updateOrbit(item);
     render();
   }catch(err){
+    $('syncButton').className='warn';$('syncInfo').textContent='Нет связи с сервером';
     $('status').className='';$('status').textContent='Нет обновлений · повтор через 5 с';
     console.error(err);
   }finally{setTimeout(refresh,5000)}

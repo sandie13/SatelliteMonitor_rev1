@@ -1,7 +1,6 @@
-"""Локальный интерфейс мониторинга. Доступ к каталогу только на чтение."""
+"""Локальный интерфейс мониторинга."""
 import json
 import mimetypes
-import hashlib
 import os
 import sys
 import time
@@ -18,39 +17,10 @@ from skyfield.api import wgs84
 from datetime import datetime, timezone, timedelta
 from functools import lru_cache
 
-from catalog import URL, parse_catalog
-from tracking import Catalog
+from orbital_sync import Synchronizer, encode
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / 'monitor'
-CACHE = ROOT / '.omm-cache.json'
-
-
-def read_catalog():
-    load_dotenv(ROOT / '.env')
-    if os.getenv('MONGODB_URI'):
-        try:
-            with MongoClient(os.environ['MONGODB_URI'], serverSelectionTimeoutMS=6000,
-                             socketTimeoutMS=20000) as client:
-                rows = [r['omm'] for r in client.satellite_monitor.satellites.find(
-                    {'omm': {'$exists': True}}, {'omm': 1}).sort('_id', 1)]
-                if rows:
-                    return rows, 'MongoDB'
-        except Exception as exc:
-            print('MongoDB:', type(exc).__name__)
-    if CACHE.exists():
-        try:
-            return json.loads(CACHE.read_bytes()), 'Локальная копия'
-        except (ValueError, OSError):
-            pass
-    import requests
-    response = requests.get(URL, timeout=(10, 90))
-    response.raise_for_status()
-    return [r['omm'] for r in parse_catalog(response.text)], 'CelesTrak'
-
-
-def encode(obj):
-    return json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()
 
 
 @lru_cache(maxsize=1)
@@ -71,23 +41,12 @@ def read_history(sid, hours):
 
 def serve(orbit_geometry):
     print('Загрузка каталога…', flush=True)
-    rows, source = read_catalog()
-    catalog = Catalog(rows)
-    if source != 'Локальная копия':
-        try:
-            tmp = CACHE.with_suffix('.tmp')
-            tmp.write_bytes(encode(rows))
-            tmp.replace(CACHE)
-        except OSError:
-            print('Не удалось обновить локальную копию')
-    version = hashlib.sha256(encode(catalog.meta)).hexdigest()[:16]
-    meta = encode(dict(rows=catalog.meta, source=source, version=version))
+    load_dotenv(ROOT / '.env')
+    sync = Synchronizer.startup()
     files = {'/'+p.relative_to(WEB).as_posix(): p for p in WEB.rglob('*')
              if p.suffix in ('.js', '.css', '.json', '.html', '.jpg')}
     files['/'] = WEB / 'index.html'
     forecast_lock = Lock()
-    snapshot_lock = Lock()
-    snapshot = {}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -113,15 +72,23 @@ def serve(orbit_geometry):
                 if url.path in files:
                     file = files[url.path]
                     return self.reply(file.read_bytes(), mimetypes.guess_type(file)[0] or 'text/plain')
+                generation = sync.current
+                catalog, version = generation.catalog, generation.version
+                if url.path == '/sync':
+                    return self.reply(encode(sync.status))
                 if url.path == '/catalog':
-                    return self.reply(meta)
+                    return self.reply(generation.meta)
+                if args.get('version', [version])[0] != version:
+                    return self.reply(b'{}', status=409)
                 if url.path == '/positions':
-                    with snapshot_lock:
+                    snapshot = generation.snapshot
+                    with generation.snapshot_lock:
                         if now-snapshot.get('time', 0) >= 2:
                             values = catalog.positions([now])[:, 0]
                             data = [v if np.isfinite(v[0]) else None for v in values.round(5).tolist()]
                             snapshot.update(time=now, data=encode(dict(time=now, rows=data, version=version)))
-                    return self.reply(snapshot['data'])
+                        body = snapshot['data']
+                    return self.reply(body)
                 if url.path == '/orbit':
                     sid = int(args['id'][0])
                     epoch = args['epoch'][0]
@@ -170,10 +137,13 @@ def serve(orbit_geometry):
 
     with ThreadingHTTPServer(('127.0.0.1', 8000), Handler) as server:
         url = 'http://127.0.0.1:8000/'
-        print(f'{len(catalog.sats)} спутников • {source} • {url}', flush=True)
+        sync.start()
+        print(f'{len(sync.current.rows)} спутников • {url}', flush=True)
         if '--no-browser' not in sys.argv:
             webbrowser.open(url)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            sync.stop.set()

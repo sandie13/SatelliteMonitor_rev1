@@ -39,7 +39,7 @@ def calculate_orbit(satellite_id, epoch=None):
         sat = _models.get(satellite_id)
         if sat is None:
             with MongoClient(os.environ['MONGODB_URI'], serverSelectionTimeoutMS=10000) as client:
-                row = client['satellite_monitor']['satellites'].find_one({'_id': satellite_id}, {'omm': 1})
+                row = client['satellite_monitor']['satellites'].find_one({'_id': satellite_id, 'inactive': {'$ne': True}}, {'omm': 1})
             if row is None:
                 raise KeyError(satellite_id)
             sat = EarthSatellite.from_omm(_ts, row['omm'])
