@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Cesium standalone test</title>
+<script src="https://cesium.com/downloads/cesiumjs/releases/1.148.1/Build/Cesium/Cesium.js"></script>
+<link rel="stylesheet" href="https://cesium.com/downloads/cesiumjs/releases/1.148.1/Build/Cesium/Widgets/widgets.css">
+<style>
+html,body{width:100%;height:100%;margin:0;overflow:hidden}
+body{display:flex;flex-direction:column;background:#171b22;color:white;font:14px sans-serif}
+#status{flex:none;padding:8px 12px;white-space:pre-wrap;max-height:90px;overflow:auto;background:#222}
+#mapArea{position:relative;flex:1;min-height:0;overflow:hidden}
+#cesiumContainer{width:100%;height:100%}
+#orbitStatus{flex:none;padding:8px 12px;background:#222;max-height:22%;overflow:auto;font:13px sans-serif}
+#orbitStatus button{cursor:pointer;margin:4px}#orbitStatus div{margin:5px 0}
+#orbitList{display:flex;flex-wrap:wrap;gap:6px 16px}
+#zoomControls{position:absolute;right:12px;bottom:85px;z-index:20;display:flex;flex-direction:column;gap:5px}
+#zoomControls button{width:40px;height:40px;background:#30343b;color:white;border:1px solid #777;border-radius:6px;font-size:23px;cursor:pointer}
+#zoomControls button:hover{background:#505660}
+</style>
+</head>
+<body>
+<div id="status">Начало теста...</div>
+<div id="orbitStatus"><form id="noradForm" style="display:inline"><input id="noradInput" type="text" placeholder="NORAD ID через запятую" required><button type="submit">Найти на карте</button></form><span id="findStatus"></span><div id="highlightStatus"></div><button id="drawArea">Выбрать область</button><button id="finishArea" disabled>Замкнуть область</button><button id="clearArea">Сбросить область</button><span id="drawStatus"></span><button id="clearOrbits">Сбросить выбор</button><div>Ctrl + клик: добавить / убрать орбиту</div><div id="orbitList"></div></div>
+<div id="mapArea"><div id="cesiumContainer"></div>
+<div id="zoomControls"><button id="zoomIn" title="Приблизить" aria-label="Приблизить">+</button><button id="zoomOut" title="Отдалить" aria-label="Отдалить">−</button><button id="zoomReset" title="Исходный вид" aria-label="Исходный вид">⌂</button></div></div>
+<script>
+const panel=document.getElementById('status');
+function log(s){panel.textContent+='\n'+s;}
+window.addEventListener('error',e=>log(e.message));
+window.addEventListener('unhandledrejection',e=>log(String(e.reason)));
+try {
+  // Публичный токен автоматически подставляется сервером run.py.
+  const token = TOKEN_PLACEHOLDER;
+  Cesium.Ion.defaultAccessToken = token;
+  log('Cesium: '+Cesium.VERSION);
+  // Получаем список доступных источников текстур Cesium.
+  const imageryModels = Cesium.createDefaultImageryProviderViewModels();
+  const googleSatellite = imageryModels.find(model =>
+    /google/i.test(model.name) && /satellite/i.test(model.name)
+  );
+  // Выбираем Google Maps Satellite при запуске, сохраняя меню карт.
+  const viewer = new Cesium.Viewer('cesiumContainer', {
+    imageryProviderViewModels: imageryModels,
+    selectedImageryProviderViewModel: googleSatellite || imageryModels[0],
+    animation: false,
+    timeline: false,
+    fullscreenButton: true,
+  });
+  log(googleSatellite ? 'Выбран: ' + googleSatellite.name :
+    'Google Maps Satellite не найден. Доступны: ' + imageryModels.map(m => m.name).join(', '));
+  // Управление масштабом без мыши и жестов тачпада.
+  function zoom(direction) {
+    const height = viewer.camera.positionCartographic.height;
+    const distance = Math.max(10, Math.abs(height) * 0.2);
+    if (direction > 0) viewer.camera.zoomIn(distance);
+    else viewer.camera.zoomOut(distance);
+    viewer.scene.requestRender();
+  }
+  document.getElementById('zoomIn').onclick = () => zoom(1);
+  document.getElementById('zoomOut').onclick = () => zoom(-1);
+  document.getElementById('zoomReset').onclick = () => viewer.camera.flyHome(0.8);
+  window.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.metaKey || event.altKey || /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)) return;
+    if (event.key === '+' || event.key === '=' || event.key === '-' || event.key === '−') {
+      event.preventDefault();
+      zoom(event.key === '+' || event.key === '=' ? 1 : -1);
+    }
+  });
+  viewer.scene.renderError.addEventListener((scene,error)=>log('Render: '+String(error)));
+  // Орбита хранится отдельно от спутников, чтобы обновление координат её не удаляло.
+  const orbitSource = new Cesium.CustomDataSource('orbit');
+  viewer.dataSources.add(orbitSource);
+  const orbitStatus = document.getElementById('orbitStatus');
+  // Храним выбранные орбиты независимо от информационного окна.
+  const selected = new Map();
+  const palette = ['#facc15','#38bdf8','#fb7185','#4ade80','#c084fc','#fb923c','#2dd4bf','#f472b6'];
+  const orbitList = document.getElementById('orbitList');
+  function renderLegend() {
+    orbitList.replaceChildren();
+    for (const [id, item] of selected) {
+      const row = document.createElement('div');
+      row.style.color = item.color;
+      row.textContent = '● ' + item.name + ' — ' + item.status;
+      const button = document.createElement('button');
+      button.textContent = '×';
+      button.title = 'Убрать орбиту';
+      button.onclick = () => removeOrbit(id);
+      row.appendChild(button);
+      orbitList.appendChild(row);
+    }
+  }
+  function removeOrbit(id) {
+    selected.delete(id);
+    if (live.has(id)) stylePoint(id, live.get(id));
+    orbitSource.entities.removeById('orbit-' + id);
+    renderLegend();
+  }
+  function clearOrbits() {
+    selected.clear();
+    for (const [id, item] of live) stylePoint(id, item);
+    orbitSource.entities.removeAll();
+    renderLegend();
+  }
+  async function addOrbit(entity) {
+    const id = entity.id;
+    if (selected.has(id)) return;
+    const used = new Set([...selected.values()].map(item => item.color));
+    const color = palette.find(c => !used.has(c)) || `hsl(${(selected.size * 137.508) % 360}, 85%, 65%)`;
+    const item = {name: entity.name || id, color, status: 'расчёт...'};
+    selected.set(id, item);
+    if (live.has(id)) stylePoint(id, live.get(id));
+    renderLegend();
+    await refreshOrbit(id, item);
+  }
+  async function refreshOrbit(id, item) {
+    const epoch = live.get(id)?.sat?.timestamp;
+    if (!epoch || item.pending || item.epoch === epoch) return;
+    item.pending = true;
+    try {
+      const response = await fetch('/api/orbit?id=' + encodeURIComponent(id) + '&epoch=' + encodeURIComponent(epoch), {cache:'no-store'});
+      const data = await response.json();
+      if (selected.get(id) !== item) return;
+      if (!response.ok) throw new Error(data.error || 'Ошибка API');
+      const positions = data.points.map(p => new Cesium.Cartesian3(...p));
+      const line = orbitSource.entities.getOrCreateEntity('orbit-' + id);
+      line.polyline = {positions, width:2, material:Cesium.Color.fromCssColorString(item.color), arcType:Cesium.ArcType.NONE};
+      item.epoch = epoch;
+      item.status = data.period_minutes.toFixed(1) + ' мин/виток';
+    } catch(error) {
+      item.status = 'Ошибка: ' + error.message;
+    } finally {
+      item.pending = false;
+      if (selected.get(id) === item) renderLegend();
+    }
+  }
+  // Массовое отображение точек без тысяч Entity и подписей.
+  const points = viewer.scene.primitives.add(new Cesium.PointPrimitiveCollection());
+  const live = new Map();
+  function updateInfo(item) {
+    const s = item.sat;
+    const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    item.entity.description = `<b>${esc(s.name)}</b><br>NORAD ID: ${s.satellite_id}<br>Широта: ${s.latitude.toFixed(4)}°<br>Долгота: ${s.longitude.toFixed(4)}°<br>Высота: ${s.altitude_km.toFixed(2)} км<br>Скорость: ${s.speed_km_s.toFixed(3)} км/с<br>UTC: ${esc(s.timestamp)}`;
+  }
+  // Обычный клик заменяет выбор, Ctrl + клик переключает одну орбиту.
+  function pickSatellite(movement, multiple) {
+    const picked = viewer.scene.pick(movement.position);
+    const entity = picked && typeof picked.id === "string" ? live.get(picked.id)?.entity : undefined;
+    if (!entity || typeof entity.id !== 'string' || !/^\d+$/.test(entity.id)) {
+      if (!multiple) { clearOrbits(); viewer.selectedEntity = undefined; }
+      return;
+    }
+    if (!multiple) clearOrbits();
+    if (multiple && selected.has(entity.id)) removeOrbit(entity.id);
+    else addOrbit(entity);
+    updateInfo(live.get(entity.id));
+    viewer.selectedEntity = entity;
+  }
+  const handler = viewer.screenSpaceEventHandler;
+  handler.setInputAction(m => drawing ? drawClick(m.position) : pickSatellite(m, false), Cesium.ScreenSpaceEventType.LEFT_CLICK);
+  handler.setInputAction(m => { if (!drawing) pickSatellite(m, true); }, Cesium.ScreenSpaceEventType.LEFT_CLICK, Cesium.KeyboardEventModifier.CTRL);
+  document.getElementById('clearOrbits').onclick = () => { clearOrbits(); viewer.selectedEntity = undefined; };
+  // Поиск на карте не зависит от предыдущего выбора.
+  document.getElementById('noradForm').onsubmit = event => {
+    event.preventDefault();
+    const raw = document.getElementById('noradInput').value.trim();
+    const status = document.getElementById('findStatus');
+    const ids = [...new Set(raw.split(/[\s,;]+/).filter(Boolean).map(x => /^\d+$/.test(x) ? String(Number(x)) : x))];
+    if (ids.length > 30) { status.textContent = ' Максимум 30 орбит за один поиск'; return; }
+    const found = ids.map(id => live.get(id)).filter(Boolean);
+    if (!found.length) { status.textContent = ' Спутники не найдены'; return; }
+    clearOrbits();
+    for (const item of found) addOrbit(item.entity);
+    updateInfo(found[0]);
+    viewer.selectedEntity = found[0].entity;
+    focusGroup(found);
+    status.textContent = ' Найдено: ' + found.length + ' из ' + ids.length + (ids.some(id => !live.has(id)) ? '; нет в снимке: ' + ids.filter(id => !live.has(id)).join(', ') : '');
+  };
+  // Загружаем последние сохранённые положения с локального сервера.
+  let lastSnapshot = null, snapshotETag = null;
+  let highlighted = new Set(), highlightKey = '', highlightActive = false;
+  let drawing = false, vertices = [], hover = null, localArea = false;
+  const areaSource = new Cesium.CustomDataSource('draw-area');
+  viewer.dataSources.add(areaSource);
+  const drawStatus = document.getElementById('drawStatus');
+  function focusGroup(found) {
+    if (!found.length) return;
+    const sphere = Cesium.BoundingSphere.fromPoints(found.map(item => item.point.position));
+    viewer.camera.flyToBoundingSphere(sphere, {duration:1.2, offset:new Cesium.HeadingPitchRange(0,-Math.PI/2,Math.max(800000,sphere.radius*2.8))});
+  }
+  function showMatches(ids) {
+    highlighted = new Set(ids.map(String)); highlightActive = true;
+    clearOrbits(); viewer.selectedEntity = undefined;
+    const found = [...highlighted].map(id => live.get(id)).filter(Boolean);
+    for (const item of found.slice(0,30)) addOrbit(item.entity);
+    for (const [id,item] of live) stylePoint(id,item);
+    focusGroup(found);
+    return ' Найдено: '+highlighted.size+'; на карте: '+found.length+'; орбит: '+Math.min(30,found.length);
+  }
+  function ground(pixel) {
+    const p = viewer.camera.pickEllipsoid(pixel, viewer.scene.globe.ellipsoid);
+    if (!p) return null;
+    const c = Cesium.Cartographic.fromCartesian(p);
+    return [Cesium.Math.toDegrees(c.longitude),Cesium.Math.toDegrees(c.latitude)];
+  }
+  function cart(v) { return Cesium.Cartesian3.fromDegrees(v[0],v[1],1000); }
+  function paintArea(closed=false) {
+    areaSource.entities.removeAll();
+    for (const v of vertices) areaSource.entities.add({position:cart(v),point:{pixelSize:9,color:Cesium.Color.WHITE,outlineColor:Cesium.Color.CYAN,outlineWidth:2}});
+    const line = [...vertices];
+    if (closed) line.push(vertices[0]); else if (hover && vertices.length) line.push(hover);
+    if (line.length>1) areaSource.entities.add({polyline:{positions:line.map(cart),width:3,material:Cesium.Color.CYAN}});
+    if (closed) areaSource.entities.add({polygon:{hierarchy:new Cesium.PolygonHierarchy(vertices.map(cart)),material:Cesium.Color.CYAN.withAlpha(.16)}});
+    document.getElementById('finishArea').disabled = !drawing || vertices.length<3;
+  }
+  // Проверка принадлежности точки многоугольнику в координатах широта/долгота.
+  function inside(x,y) {
+    let hit=false;
+    for(let i=0,j=vertices.length-1;i<vertices.length;j=i++) {
+      const [a,b]=vertices[i], [c,d]=vertices[j];
+      if ((b>y)!==(d>y) && x<(c-a)*(y-b)/(d-b)+a) hit=!hit;
+    }
+    return hit;
+  }
+  function finishArea() {
+    if (!drawing || vertices.length<3) return;
+    const xs=vertices.map(v=>v[0]);
+    if(Math.max(...xs)-Math.min(...xs)>180) {drawStatus.textContent=' Область через антимеридиан пока не поддерживается';return;}
+    drawing=false; hover=null; paintArea(true);
+    const ids=[...live].filter(([id,item])=>inside(item.sat.longitude,item.sat.latitude)).map(([id])=>id);
+    drawStatus.textContent=showMatches(ids)+' (текущий снимок)';
+  }
+  function drawClick(pixel) {
+    if(vertices.length>=3) {
+      const first=Cesium.SceneTransforms.worldToWindowCoordinates(viewer.scene,cart(vertices[0]));
+      if(first && Cesium.Cartesian2.distance(first,pixel)<15) {finishArea();return;}
+    }
+    const v=ground(pixel); if(!v)return;
+    vertices.push(v); paintArea();
+  }
+  document.getElementById('drawArea').onclick=()=>{
+    localArea=true; drawing=true; vertices=[]; hover=null; paintArea();
+    viewer.entities.removeById('search-area');
+    drawStatus.textContent=' Кликайте по Земле; замкните первой точкой или кнопкой.';
+  };
+  document.getElementById('finishArea').onclick=finishArea;
+  document.getElementById('clearArea').onclick=()=>{
+    drawing=false; vertices=[]; hover=null; paintArea(); highlighted.clear(); highlightActive=false; clearOrbits(); drawStatus.textContent='';
+  };
+  handler.setInputAction(m=>{if(drawing){hover=ground(m.endPosition);paintArea();}},Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+  window.addEventListener('keydown',e=>{
+    if(!drawing || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName))return;
+    if(e.key==='Escape'){drawing=false;vertices=[];hover=null;paintArea();drawStatus.textContent=' Рисование отменено';}
+    if(e.key==='Backspace'){e.preventDefault();vertices.pop();paintArea();}
+  });
+  function stylePoint(id, item) {
+    const orbit = selected.get(id);
+    const hit = highlighted.has(id);
+    item.point.color = orbit ? Cesium.Color.fromCssColorString(orbit.color) : hit ? Cesium.Color.YELLOW : (id === '25544' ? Cesium.Color.ORANGE : Cesium.Color.DEEPSKYBLUE).withAlpha(highlightActive ? 0.18 : 1);
+    item.point.pixelSize = orbit || hit ? 8 : id === '25544' ? 9 : 4;
+  }
+  async function loadHighlights() {
+    const response = await fetch('/api/highlights', {cache:'no-store'});
+    if (!response.ok) return;
+    const data = await response.json();
+    const key = JSON.stringify(data);
+    if (key === highlightKey || (data.mode && !live.size)) return;
+    highlightKey = key;
+    if (localArea && !data.mode) return;
+    localArea=false; drawing=false; vertices=[]; hover=null; paintArea(); drawStatus.textContent="";
+    highlighted = new Set(data.ids.map(String));
+    highlightActive = Boolean(data.mode);
+    for (const [id, item] of live) stylePoint(id, item);
+    viewer.entities.removeById('search-area');
+    if (data.bounds) {
+      const [south,north,west,east] = data.bounds;
+      if (north > south && east > west && !(south === -90 && north === 90 && west === -180 && east === 180)) {
+        viewer.entities.add({id:'search-area', rectangle:{coordinates:Cesium.Rectangle.fromDegrees(west,south,east,north),material:Cesium.Color.YELLOW.withAlpha(0.10),outline:true,outlineColor:Cesium.Color.YELLOW,height:1000}});
+      }
+    }
+    if(data.mode) showMatches(data.ids); else clearOrbits();
+    document.getElementById('highlightStatus').textContent = data.mode ? 'Результаты: ' + highlighted.size + ' ID; до 30 орбит. ' + (data.mode === 'История MongoDB' ? 'Исторические совпадения; точки показывают текущее положение.' : 'Совпадения на момент поиска; точки показывают текущее положение.') : '';
+  }
+  async function loadSatellites() {
+    const response = await fetch('/api/satellites', {cache: 'no-store', headers: snapshotETag ? {'If-None-Match': snapshotETag} : {}});
+    if (response.status === 304) return;
+    if (!response.ok) throw new Error('Ошибка загрузки спутников: ' + response.status);
+    const data = await response.json();
+    const snapshot = data.satellites[0]?.timestamp;
+    if (snapshot && snapshot === lastSnapshot) return;
+    // Экранируем текст из базы перед вставкой в HTML окна информации.
+    const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    for (const sat of data.satellites) {
+      const iss = sat.satellite_id === 25544;
+      const color = iss ? Cesium.Color.ORANGE : Cesium.Color.DEEPSKYBLUE;
+      const id = String(sat.satellite_id);
+      let item = live.get(id);
+      const position = Cesium.Cartesian3.fromDegrees(sat.longitude, sat.latitude, sat.altitude_km * 1000);
+      if (!item) {
+        item = {point: points.add({id, position, color, pixelSize: iss ? 9 : 4}), entity: new Cesium.Entity({id, name: sat.name})};
+        live.set(id, item);
+      } else item.point.position = position;
+      item.entity.position = position;
+      item.sat = sat;
+      stylePoint(id, item);
+      if (viewer.selectedEntity === item.entity) updateInfo(item);
+    }
+    const ids = new Set(data.satellites.map(sat => String(sat.satellite_id)));
+    for (const [id, item] of live) {
+      if (!ids.has(id)) {
+        if (viewer.selectedEntity === item.entity) viewer.selectedEntity = undefined;
+        points.remove(item.point); live.delete(id); removeOrbit(id);
+      }
+    }
+    lastSnapshot = snapshot;
+    snapshotETag = response.headers.get('ETag');
+    for (const [id, item] of selected) refreshOrbit(id, item);
+    panel.textContent = 'Обновлено: ' + new Date().toLocaleTimeString() + '\nСпутников загружено: ' + data.satellites.length + (data.skipped ? '\nПропущено некорректных записей: ' + data.skipped : '');
+  }
+  // Следующий запрос запускаем только после завершения предыдущего.
+  // Это исключает накопление запросов при медленном ответе MongoDB.
+  async function refreshLoop() {
+    try {
+      await loadSatellites();
+      await loadHighlights();
+    } catch (error) {
+      panel.textContent = 'Ошибка обновления: ' + String(error) + '\nПовторяем запрос...';
+    } finally {
+      setTimeout(refreshLoop, 2000);
+    }
+  }
+  refreshLoop();
+} catch(e){log(String(e));console.error(e);}
+</script>
+</body></html>

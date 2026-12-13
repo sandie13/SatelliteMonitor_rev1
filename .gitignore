@@ -1,0 +1,30 @@
+#curl.exe --noproxy "*" https://api.ipify.org
+# Виртуальное окружение Python
+.venv/
+
+# Настройки PyCharm
+.idea/
+
+# Кэш Python
+__pycache__/
+*.py[cod]
+
+# Файлы окружения и секреты
+.env
+
+# Системные файлы Windows
+.DS_Store
+Thumbs.db
+
+# Загружаемые орбитальные данные
+*.tle
+gp.php
+
+# Оперативный кэш координат спутников
+latest_positions.json
+latest_positions.tmp
+search_highlights.json
+search_highlights.tmp
+# Локальная копия орбитальных элементов
+.omm-cache.json
+.omm-cache.tmp

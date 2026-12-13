@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Satellite Monitor · Орбиты</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<header>
+  <div class="brand"><svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="11"/><ellipse cx="20" cy="20" rx="21" ry="7" transform="rotate(-39 20 20)"/><circle cx="34" cy="7" r="3" fill="currentColor"/></svg>Satellite Monitor</div>
+  <div id="status">Загрузка каталога…</div><time id="clock"></time>
+</header>
+<main>
+<section id="space">
+  <canvas id="earth"></canvas><canvas id="sky" aria-label="Глобус. Перетащите для вращения, прокрутите для масштаба"></canvas>
+  <div class="top">
+    <button id="draw" class="primary"><svg viewBox="0 0 24 24"><path d="M5 6L18 4L20 16L9 20Z"/><circle cx="5" cy="6" r="2"/><circle cx="18" cy="4" r="2"/><circle cx="20" cy="16" r="2"/><circle cx="9" cy="20" r="2"/></svg>Выбрать область</button>
+    <div id="drawing" hidden><span id="hint"></span><button id="undo" title="Отменить точку">↶</button><button id="finish" class="primary">Готово</button><button id="cancel" title="Отмена">×</button></div>
+    <button id="resetArea" hidden>Снять область ×</button>
+  </div>
+  <div id="tools">
+    <button id="home" title="Исходный вид" aria-label="Исходный вид"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12H21"/></svg></button>
+    <button id="plus" title="Приблизить">+</button><button id="minus" title="Отдалить">−</button>
+    <button id="dots" title="Показать или скрыть остальные спутники" aria-label="Остальные спутники" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+  </div>
+  <div id="legend"><span>Высота, км</span><i></i>до 2 000<i></i>2 000 – 35 000<i></i>от 35 000</div>
+  <div id="tooltip" hidden></div><div id="toast" role="status" hidden></div>
+  <div id="credit">NASA Blue Marble · Natural Earth · SGP4 / WGS84</div>
+</section>
+<aside>
+  <nav><button id="catalog">Спутники</button><button id="groups" class="active">Группировки</button><button id="analytics">Аналитика</button></nav>
+  <div id="scroll">
+    <div id="filters">
+      <div class="line"><label class="search"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="M15 15L21 21"/></svg><input id="groupQuery" type="search" placeholder="Найти группировку" aria-label="Найти группировку"><input hidden id="query" type="search" placeholder="Название или NORAD ID" aria-label="Поиск"></label>
+      <button id="filter" title="Фильтры" aria-label="Фильтры"><svg viewBox="0 0 24 24"><path d="M3 7H8M12 7H21M3 17H13M17 17H21"/><circle cx="10" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></button></div>
+      <div id="ranges" hidden>
+        <label>Высота, км<input id="lo" type="number" placeholder="от"><input id="hi" type="number" placeholder="до"></label>
+        <label>Скорость, км/с<input id="slow" type="number" step="any" placeholder="от"><input id="fast" type="number" step="any" placeholder="до"></label>
+        <button id="reset">Сбросить фильтры</button>
+      </div>
+    </div>
+    <div class="line" id="selection" hidden><button id="editGroups"></button><button id="allGroups" title="Снять фильтр группировок">Сбросить</button></div>
+    <section id="fleet">
+      <div class="line" id="fleetHead"><strong id="fleetTitle">Состав выборки</strong><button id="fleetCsv">↓ CSV</button></div>
+      <div id="comparison"></div>
+      <details id="breakdown" hidden><summary>Высоты и наклонения</summary><div id="bins"></div></details>
+      <p id="pickHint">Выберите до двух группировок для сравнения.</p>
+      <div id="fleetRows"></div>
+      <p>Принадлежность определяется по названию в каталоге. В «Прочие» входят остальные объекты.</p>
+    </section>
+    <div id="details" hidden></div>
+    <div id="history" hidden>
+      <div class="line"><strong>История измерений</strong>
+        <select id="hours" aria-label="Период истории"><option value="1">1 час</option><option value="6">6 часов</option><option value="24">Сутки</option><option value="168">Неделя</option></select>
+        <button id="hideHistory">×</button></div>
+      <div id="graphs"></div>
+    </div>
+    <div id="stats" hidden></div>
+    <div id="area" hidden>
+      <h2>Пролёты над областью</h2>
+      <p>Учитывается точка на Земле под спутником. Радиовидимость не учитывается.</p>
+      <div class="line"><select id="minutes"><option value="5">5 минут</option><option value="15" selected>15 минут</option><option value="30">30 минут</option></select><button id="predict" class="primary">Рассчитать прогноз</button></div>
+      <div id="period"></div>
+    </div>
+    <section id="results"><div class="line heading"><strong id="count"></strong><button id="export" title="Скачать выборку в CSV">↓ CSV</button></div>
+    <div id="list"></div>
+    <div class="line pages"><button id="back">←</button><span id="page"></span><button id="next">→</button></div>
+    </section><p id="source"></p>
+  </div>
+</aside>
+</main>
+<script src="/vendor/d3.min.js"></script><script src="/vendor/topojson-client.min.js"></script>
+<script src="/globe.js"></script><script src="/groups.js"></script><script src="/ui.js"></script>
+</html>
