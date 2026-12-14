@@ -38,6 +38,30 @@ class TrackingTest(unittest.TestCase):
         region = [(-1,-1),(1,-1),(1,1),(-1,1)]
         self.assertFalse(self.passes([(0,0),(np.nan,np.nan)], region))
 
+    def test_full_path_when_window_starts_and_ends_inside(self):
+        class Linear:
+            def positions(self, seconds, sid):
+                lon = (np.array(seconds)-1000)*.05
+                return np.stack((lon, lon*0), axis=-1)[None]
+        area = [(-1,-1),(1,-1),(1,1),(-1,1)]
+        path = Catalog.pass_track(Linear(), 1, area, 995, 1005, 995, 1005)
+        self.assertAlmostEqual(path['entry'], 980, places=4)
+        self.assertAlmostEqual(path['exit'], 1020, places=4)
+        self.assertEqual(path['before'][-1], path['track'][0])
+        self.assertEqual(path['after'][0], path['track'][-1])
+        self.assertFalse(path['openLeft'] or path['openRight'])
+
+    def test_selected_segment_in_concave_region(self):
+        class Linear:
+            def positions(self, seconds, sid):
+                lon = (np.array(seconds)-1000)*.05
+                return np.stack((lon, lon*0), axis=-1)[None]
+        region = [(-.4,-1),(.4,-1),(.4,1),(.2,1),(.2,-.5),(-.2,-.5),(-.2,1),(-.4,1)]
+        path = Catalog.pass_track(Linear(), 1, region, 1004, 1008, 990, 1010)
+        self.assertAlmostEqual(path['entry'], 1004, places=4)
+        self.assertAlmostEqual(path['exit'], 1008, places=4)
+        self.assertFalse(path['before'] or path['after'])
+
     def test_positions(self):
         # Синтетическая низкая орбита для сравнения с эталонным расчётом Skyfield.
         model = dict(OBJECT_NAME='TEST', OBJECT_ID='2024-001A', NORAD_CAT_ID='12345',

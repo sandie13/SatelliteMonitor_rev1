@@ -35,10 +35,11 @@ class Catalog:
         self.models = SatrecArray([s.model for s in self.sats.values()])
         self.lock = Lock()
 
-    def positions(self, seconds):
-        t = self.ts.from_datetimes([datetime.fromtimestamp(int(s), timezone.utc) for s in seconds])
+    def positions(self, seconds, sid=None):
+        t = self.ts.from_datetimes([datetime.fromtimestamp(float(s), timezone.utc) for s in seconds])
         with self.lock:
-            errors, r, v = self.models.sgp4(t.whole, t.ut1_fraction - t.dut1/86400)
+            models = self.models if sid is None else SatrecArray([self.sats[sid].model])
+            errors, r, v = models.sgp4(t.whole, t.ut1_fraction - t.dut1/86400)
         theta, _ = theta_GMST1982(t.whole, t.ut1_fraction)
         x, y, z = r.transpose(2, 0, 1)
         lon = (np.degrees(np.arctan2(y, x)-theta)+180) % 360 - 180
@@ -54,6 +55,50 @@ class Catalog:
         out[(errors != 0) | (h < 0) | ~np.isfinite(out).all(axis=2)] = np.nan
         return out
 
+    def pass_track(self, sid, vertices, start, end, window_start, window_end):
+        """Выбираем только связный участок над полигоном, пересекающий нужный интервал."""
+        pad = 7200
+        left = start-pad if start == window_start else start-25
+        right = end+pad if end == window_end else end+25
+        times = np.linspace(left, right, int(np.ceil((right-left)/2))+1)
+        pos = self.positions(times, sid)[0]
+        tracks = unit(pos[:, 0], pos[:, 1])[None]
+        step = times[1]-times[0]
+        choices = []
+        for _, first, last in intervals(tracks, vertices):
+            a, b = left+first*step, left+last*step
+            overlap = min(b, end)-max(a, start)
+            if overlap > 0:
+                choices.append((overlap, a, b))
+        if not choices:
+            raise ValueError('Пересечение не подтверждено')
+        _, a, b = max(choices)
+        # Уточняем края на сетке 0,025 с, включая очень короткие пролёты.
+        def refine(t, entering):
+            fine = np.linspace(t-2.5, t+2.5, 201)
+            segment = self.positions(fine, sid)[0]
+            boundaries = [i if entering else j for _, i, j in intervals(
+                unit(segment[:, 0], segment[:, 1])[None], vertices)]
+            boundaries = [x for x in boundaries if 0 < x < 200]
+            if not boundaries:
+                return t
+            return float(fine[0]+min(boundaries, key=lambda x: abs(x-100))*.025)
+        open_left, open_right = abs(a-left)<.001, abs(b-right)<.001
+        if not open_left:
+            a = refine(a, True)
+        if not open_right:
+            b = refine(b, False)
+        lo, hi = max(a, window_start), min(b, window_end)
+        if hi <= lo:
+            raise ValueError('Нет пересечения в окне')
+        def line(t0, t1):
+            if t1 <= t0:
+                return []
+            t = np.linspace(t0, t1, max(3, int(np.ceil((t1-t0)/2))+1))
+            return self.positions(t, sid)[0, :, :2].tolist()
+        return dict(track=line(lo, hi), before=line(a, lo), after=line(hi, b),
+                    entry=a, exit=b, openLeft=bool(open_left), openRight=bool(open_right))
+
     def predict(self, vertices, start, minutes):
         times = np.arange(start, start+minutes*60+1, 20)
         states = self.positions(times)
@@ -64,7 +109,7 @@ class Catalog:
             k = min(int(enter), len(times)-2)
             h, speed = pos[k, 2:] + (pos[k+1, 2:]-pos[k, 2:])*(enter-k)
             if np.isfinite(h+speed):
-                results.append([self.meta[i][0], start+round(enter*20), start+round(leave*20),
+                results.append([self.meta[i][0], start+float(enter*20), start+float(leave*20),
                                 round(h, 2), round(speed, 4)])
         return sorted(results, key=lambda row: row[1])
 

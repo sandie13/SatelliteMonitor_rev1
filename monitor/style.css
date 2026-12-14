@@ -116,3 +116,8 @@ summary{font-size:13px;color:var(--a);cursor:pointer}
 #syncInfo .line span{color:var(--soft)}
 #syncInfo .warn{color:#ffc36a}
 @media(max-width:800px){#syncButton span{display:none}#syncButton{padding:0 6px}#syncPanel{right:3vw}}
+#archive{margin-top:16px;border-top:1px solid var(--line);padding-top:10px;font-size:13px}
+#archive .line{margin:5px 0}
+#archive small{font-size:12px}
+#archive .error,#archive .late,nav button.warn{color:#ffc36a}
+#archive .ok{color:#80bd98}

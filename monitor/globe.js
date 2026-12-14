@@ -141,13 +141,23 @@ function paintSky(){
     }
   }
   if(pass?.track){
-    c.beginPath();
-    d3.geoPath(projection,c)({type:'LineString',coordinates:pass.track});
-    c.lineWidth=3.5;c.strokeStyle='#ffbe54';c.stroke();
-    for(const v of [pass.track[0],pass.track.at(-1)])if(d3.geoDistance(center,v)<Math.PI/2){
-      c.beginPath();c.arc(...projection(v),5,0,7);c.fillStyle='#ffbe54';c.fill();
-      c.strokeStyle='#162236';c.lineWidth=1.5;c.stroke();
+    c.save();
+    for(const segment of [pass.before,pass.after,pass.track]){
+      if(!segment.length)continue;
+      c.beginPath();
+      d3.geoPath(projection,c)({type:'LineString',coordinates:segment});
+      c.setLineDash(segment===pass.track?[]:[7,4]);
+      c.lineWidth=5;c.strokeStyle='#251806aa';c.stroke();
+      c.lineWidth=3;c.strokeStyle='#ffbe54';c.stroke();
     }
+    c.setLineDash([]);
+    const ends=[pass.before[0]||pass.track[0],pass.after.at(-1)||pass.track.at(-1)];
+    for(const [i,v] of ends.entries())if(d3.geoDistance(center,v)<Math.PI/2){
+      c.beginPath();c.arc(...projection(v),5,0,7);
+      c.fillStyle=(i?pass.openRight:pass.openLeft)?'#302a20':'#ffbe54';c.fill();
+      c.strokeStyle=(i?pass.openRight:pass.openLeft)?'#ffbe54':'#162236';c.lineWidth=1.5;c.stroke();
+    }
+    c.restore();
   }
   const [lon,lat]=center.map(x=>x*rad);
   const a=Math.cos(lon),b=Math.sin(lon),d=Math.cos(lat),e=Math.sin(lat);
@@ -182,6 +192,7 @@ function paintSky(){
   }
   c.globalAlpha=1;
   paintCities(c);
+  if(pass?.track)return;
   for(const [id,item] of selected){
     const s=item.s;
     if(!s.pos) continue;

@@ -32,11 +32,6 @@ function changeGroups(names){
   selected.clear();active=null;pass=null;$('history').hidden=true;
   showDots=true;$('dots').setAttribute('aria-pressed',true);
   render();
-  if(!area.length){
-    const high=d3.quantile(matches.map(s=>s.pos[2]),.99)||0;
-    zoom=groupView||!picked.length ? 1 : Math.min(1,1.14/(1+high/6378));
-    redraw(true);
-  }
   $('scroll').scrollTop=0;
 }
 function toggleGroup(name){
