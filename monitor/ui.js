@@ -10,9 +10,9 @@ function toast(message){
   $('toast').textContent=message;$('toast').hidden=false;
   timer=setTimeout(()=>$('toast').hidden=true,4200);
 }
-async function get(path){
+async function get(path,ms=25000){
   if(/^\/(orbit|forecast|track)\?/.test(path))path+='&version='+version;
-  const res=await fetch(path,{signal:AbortSignal.timeout(25000)});
+  const res=await fetch(path,{signal:AbortSignal.timeout(ms)});
   if(!res.ok)throw Error(res.status);
   return res.json();
 }
@@ -62,7 +62,7 @@ function details(){
     <small>${recording?.last?(!recording.missing.includes(s.id)?'Есть в последнем пакете MongoDB':'Вне последнего пакета MongoDB'):'Ctrl + клик для сравнения орбит'}</small>
     <div id="pass">${pass?.track?'Трасса над областью · '+(pass.openLeft?'до ':'')+utc(pass.entry)+' – '+(pass.openRight?'после ':'')+utc(pass.exit)+' UTC'+
     (pass.before.length||pass.after.length?'<br>Пунктир — вне окна прогноза.':'')+
-    (pass.openLeft||pass.openRight?'<br>За 2 часа граница не достигнута.':''):pass?'Уточняем трассу…':''}</div>
+    (pass.openLeft||pass.openRight?'<br>За 2 часа граница не достигнута.':'')+(pass.preview?'<br>По точкам прогноза, шаг 20 с.':''):''}</div>
     <div class="line" id="pins"></div>`;
   $('historyButton').onclick=historyChart;
   $('close').onclick=()=>{pass=null;$('history').hidden=true;active=null;selected.clear();render()};
@@ -126,7 +126,7 @@ $('predict').onclick=async()=>{
     const data=await get('/forecast?minutes='+$('minutes').value+'&area='+encodeURIComponent(JSON.stringify(area)));
     if(key!==requestId)return;
     pass=null;forecast=data;page=0;
-    $('period').innerHTML=`${date(data.start)} · ${utc(data.start)} – ${utc(data.end)} UTC<br>В списке — время внутри окна. Высота и скорость на начало отрезка. Выберите строку для уточнения трассы. Оранжевая линия — внутри окна, пунктир — продолжение до границы.<button id="now">Вернуться к текущим</button>`;
+    $('period').innerHTML=`${date(data.start)} · ${utc(data.start)} – ${utc(data.end)} UTC<br>Только будущие входы. Начавшиеся пролёты автоматически исчезают из списка. Высота и скорость указаны на входе. Нажмите строку, чтобы увидеть трассу. Пунктир показывает продолжение за пределами прогноза.<button id="now">Вернуться к текущим</button>`;
     $('now').onclick=()=>{clearForecast();page=0;render()};
     render();
   }catch{if(key===requestId)toast('Прогноз недоступен. Повторите расчёт.')}
@@ -134,53 +134,95 @@ $('predict').onclick=async()=>{
 };
 async function showPass(s,entry){
   choose(s,false,false);
-  const target={};pass=target;details();
+  const target={track:entry[5],before:[],after:[],entry:entry[1],exit:entry[2],preview:true};
+  pass=target;
+  center=d3.geoCentroid({type:'MultiPoint',coordinates:area});
+  const angle=Math.max(...area.map(v=>d3.geoDistance(center,v)));
+  zoom=Math.min(25,1/Math.sin(Math.min(Math.PI/2,angle)));
+  details();redraw(true);
   try{
     const result=await get('/track?id='+s.id+'&start='+entry[1]+'&end='+entry[2]+
-      '&left='+forecast.start+'&right='+forecast.end+'&area='+encodeURIComponent(JSON.stringify(area)));
+      '&left='+forecast.start+'&right='+forecast.end+'&area='+encodeURIComponent(JSON.stringify(area)),8000);
     if(pass!==target)return;
-    Object.assign(target,result);details();
-    center=d3.geoCentroid({type:'MultiPoint',coordinates:area});
-    const angle=Math.max(...area.map(v=>d3.geoDistance(center,v)));
-    zoom=Math.min(25,1/Math.sin(Math.min(Math.PI/2,angle)));
-    redraw(true);
-  }catch{if(pass===target){pass=null;details();toast('Не удалось получить трассу')}}
+    Object.assign(target,result,{preview:false});details();redraw();
+  }catch{if(pass===target){target.fallback=true;details();redraw()}}
 }
 let historyKey=0,recording=null;
+function renderHistory(box,result,notice){
+  const values=result.rows;
+  const series=result.series||[[0,values.length]];
+  const stamp=t=>date(t)+' '+utc(t);
+  const duration=seconds=>{
+    const minutes=Math.floor(seconds/60),days=Math.floor(minutes/1440);
+    return (days?days+' дн. ':'')+(minutes>=60?Math.floor(minutes%1440/60)+' ч ':'')+(minutes%60)+' мин';
+  };
+  box.innerHTML=notice+'<p>Всего измерений · '+fmt(result.count)+
+    (result.series?' &nbsp; / &nbsp; Серий · '+fmt(series.length):'')+
+    (result.step>1?'<br>Средние за '+result.step/60+' мин · диапазон по всем измерениям':'')+'</p>'+
+    '<div id="historyPlots"></div>';
+  const plots=$('historyPlots');
+  function plot(index=-1){
+    const ranges=index<0?series:[series[index]];
+    const start=values[ranges[0][0]][0],end=index<0?result.end:values[ranges[0][1]-1][0];
+    const x=d3.scaleLinear().domain([start,end]).range([4,276]);
+    plots.innerHTML=(index<0?'':'<p>Выбранная серия · '+fmt(series[index][1]-series[index][0])+' изм.</p>')+'<small>'+stamp(start)+' – '+stamp(end)+' UTC</small>';
+    for(const i of [1,2]){
+      const limits=index<0?result.limits[i-1]:d3.extent(values.slice(...series[index]),v=>v[i]);
+      const y=d3.scaleLinear().domain(limits).range([70,6]);
+      const line=d3.line().x(v=>x(v[0])).y(v=>y(v[i]));
+      const title=i===1?'Высота, км':'Скорость, км/с';
+      plots.insertAdjacentHTML('beforeend','<div class="line">'+title+'<small>'+limits.map(v=>v.toFixed(3)).join(' – ')+'</small></div>');
+      const svg=d3.select(plots).append('svg').attr('viewBox','0 0 280 76');
+      for(const [a,b] of ranges){
+        let first=a;
+        for(let j=a;j<b;j++){
+          if(j+1<b&&(result.series||values[j+1][0]-values[j][0]<=Math.max(30,result.step*2)))continue;
+          if(first!==j)svg.append('path').attr('d',line(values.slice(first,j+1)));
+          if(x(values[j][0])-x(values[first][0])<3)
+            svg.append('circle').attr('cx',x(values[j][0])).attr('cy',y(values[j][i])).attr('r',2.4).attr('fill','currentColor');
+          first=j+1;
+        }
+      }
+    }
+    box.querySelectorAll('[data-series]').forEach(btn=>btn.setAttribute('aria-pressed',+btn.dataset.series===index));
+  }
+  if(series.length>1){
+    box.insertAdjacentHTML('beforeend','<p>Перерыв больше минуты разделяет серии. Выберите строку, чтобы увеличить участок.</p><button data-series="-1">Весь период</button><div id="sessions"></div>');
+    const list=$('sessions');
+    for(let i=series.length-1;i>=0;i--){
+      const [a,b]=series[i], first=values[a][0],last=values[b-1][0];
+      const label=stamp(first)+(b-a===1?'':' – '+(date(first)===date(last)?utc(last):stamp(last)));
+      list.insertAdjacentHTML('beforeend','<button data-series="'+i+'"><span>'+label+'</span><b>'+fmt(b-a)+'</b></button>');
+      if(i)list.insertAdjacentHTML('beforeend','<small>Перерыв · '+duration(first-values[a-1][0])+'</small>');
+    }
+    box.querySelectorAll('[data-series]').forEach(btn=>btn.onclick=()=>{
+      plot(+btn.dataset.series);plots.scrollIntoView({block:'nearest'});
+    });
+  }
+  plot();
+}
 async function historyChart(){
+  if(!active)return;
   const key=++historyKey;
   const panel=$('history'),box=$('graphs');
   panel.hidden=false;box.textContent='Загрузка…';
   try{
-    const result=await get('/history?summary=1&id='+active.id+'&hours='+$('hours').value);
+    const period=$('hours').value;
+    const result=await get('/history?summary=1&id='+active.id+'&hours='+period,period==='all'?52000:25000);
     const values=result.rows;
     if(key!==historyKey)return;
+    const notice=(result.warnings?.includes('no_config')?'<p>Подключение MongoDB не настроено.</p>':
+      result.warnings?.length?'<p>Не удалось прочитать часть архива ('+esc(result.warnings.join(', '))+').</p>':'')+
+      (result.cached?'<p>Из памяти сервера добавлено '+fmt(result.cached)+' точек. Запись этих точек в базе не подтверждена запросом.</p>':'');
     if(!values.length){
-      box.innerHTML='<p>За указанный период записей нет. Попробуйте увеличить период или проверьте состояние записи.</p>';return;
+      box.innerHTML=notice||(period==='all'?'<p>Для этого спутника в архиве пока нет записей.</p>':'<p>За этот период записей нет. Выберите «За всё время».</p>');return;
     }
-    const x=d3.scaleLinear().domain(d3.extent(values,v=>v[0])).range([3,277]);
-    box.innerHTML='<p>Измерений за период · '+fmt(result.count)+'<br>'+date(values[0][0])+' · '+utc(values[0][0])+' – '+date(result.end)+' · '+utc(result.end)+' UTC'+
-      (result.step>1?'<br>Средние за '+result.step/60+' мин · диапазон по всем измерениям':'')+'</p>';
-    for(const [i,title] of [[1,'Высота, км'],[2,'Скорость, км/с']]){
-      const limits=result.limits[i-1];
-      const y=d3.scaleLinear().domain(limits).range([70,6]);
-      const line=d3.line().x(v=>x(v[0])).y(v=>y(v[i]));
-      box.insertAdjacentHTML('beforeend','<div class="line">'+title+'<small>'+limits.map(v=>v.toFixed(3)).join(' – ')+'</small></div>');
-      const svg=d3.select(box).append('svg').attr('viewBox','0 0 280 76');
-      // Разрывы сбора не соединяем прямыми.
-      let segment=[];
-      for(let j=0;j<values.length;j++){
-        segment.push(values[j]);
-        if(values[j+1] && values[j+1][0]-values[j][0]<=Math.max(30,result.step*2))continue;
-        if(segment.length===1)svg.append('circle').attr('cx',x(values[j][0])).attr('cy',y(values[j][i])).attr('r',2);
-        else svg.append('path').attr('d',line(segment));
-        segment=[];
-      }
-    }
-    panel.scrollIntoView({block:'nearest'});
-  }catch{if(key===historyKey)box.textContent='История MongoDB недоступна'}
+    renderHistory(box,result,notice);
+    panel.scrollIntoView({block:'start'});
+  }catch(err){if(key===historyKey)box.textContent=err.name==='TimeoutError'?'Сервер не успел ответить. Обновите историю.':'Ошибка чтения истории. Проверьте статус записи в аналитике и повторите запрос.'}
 }
 $('hours').onchange=historyChart;
+$('refreshHistory').onclick=historyChart;
 $('hideHistory').onclick=()=>$('history').hidden=true;
 function setTab(value){
   const wasGroups=groupView;
@@ -190,7 +232,7 @@ function setTab(value){
   if(wasGroups!==groupView){$('query').value='';$('groupQuery').value='';page=0}
   $('groups').classList.toggle('active',groupView);
   $('analytics').classList.toggle('active',stats);$('catalog').classList.toggle('active',!stats&&!groupView);
-  $('archive').hidden=!stats;$('stats').hidden=!stats;$('fleet').hidden=!groupView;$('results').hidden=groupView;
+  $('source').hidden=stats;$('archive').hidden=!stats;$('stats').hidden=!stats;$('fleet').hidden=!groupView;$('results').hidden=groupView;
   if(groupView){
     selected.clear();active=null;pass=null;$('history').hidden=true;
   }
@@ -201,9 +243,9 @@ $('analytics').onclick=()=>setTab(true);
 function charts(){
   if(!stats)return;
   const n=matches.length;
-  const upcoming=forecast?'<h3>Прогноз по фильтрам</h3><div class="line"><small>Пролётов</small>'+fmt(rows.length)+'</div>'+
+  const upcoming=forecast?'<h3>Будущие входы в область</h3><p>До '+utc(forecast.end)+' UTC. Учитываются поиск, группировки, высота и скорость на входе. Повторный вход того же спутника считается отдельным пролётом.</p><div class="line"><small>Пролётов</small>'+fmt(rows.length)+'</div>'+
     '<div class="line"><small>Уникальных спутников</small>'+fmt(new Set(rows.map(r=>r[0])).size)+'</div>'+
-    (rows.length?'<div class="line"><small>Среднее время внутри окна</small>'+Math.round(d3.mean(rows,r=>r[2]-r[1]))+' с</div>':''):'';
+    (rows.length?'<div class="line"><small>Среднее время над областью до конца прогноза</small>'+Math.round(d3.mean(rows,r=>r[2]-r[1]))+' с</div>':''):'';
   function distribution(title,field,limits){
     const bins=limits.map(()=>0);
     for(const s of matches)bins[d3.bisectRight(limits,s.pos[field])-1]++;
@@ -228,15 +270,21 @@ function render(){
   const base=satellites.filter(s=>s.pos&&valid(s,s.pos[2],s.pos[3])&&(!shape||d3.geoContains(shape,s.pos)));
   matches=picked.length?base.filter(accepts):base;
   groupPanel(base);
-  rows=forecast?forecast.rows.filter(([id,,,h,v])=>accepts(byId.get(id))&&valid(byId.get(id),h,v)):matches;
+  const over=new Set(matches.map(s=>s.id));
+  rows=forecast?forecast.rows.filter(([id,enter,,h,v])=>{
+    const sat=byId.get(id);
+    return enter>Math.max(epoch,forecast.start)&&sat&&accepts(sat)&&valid(sat,h,v)&&
+      !over.has(id)&&!(sat.pos&&shape&&d3.geoContains(shape,sat.pos));
+  }):matches;
   $('filter').setAttribute('aria-pressed',[low,high,slow,fast].some(Number.isFinite));
-  $('count').innerHTML=(forecast?'Пролёты':shape?'Сейчас над областью':'В выборке')+' · <b>'+fmt(rows.length)+'</b>';
+  $('count').innerHTML=(forecast?'Будущие входы':shape?'Сейчас над областью':'В выборке')+' · <b>'+fmt(rows.length)+'</b>';
   $('export').disabled=!rows.length;
+  $('export').title=forecast?'Скачать будущие входы с временем и параметрами в CSV':'Скачать все строки выборки с параметрами в CSV';
   const pages=Math.max(1,Math.ceil(rows.length/perPage));
   page=Math.min(pages-1,Math.max(0,page));
   $('page').textContent=(page+1)+' из '+fmt(pages);$('back').disabled=!page;$('next').disabled=page===pages-1;
   $('list').replaceChildren();
-  if(!rows.length)$('list').innerHTML='<p>'+(low>high||slow>fast?'Нижняя граница больше верхней.':'Нет совпадений. Измените фильтры или область.')+'</p>';
+  if(!rows.length)$('list').innerHTML='<p>'+(low>high||slow>fast?'Нижняя граница больше верхней.':forecast&&epoch>=forecast.end?'Время прогноза истекло. Обновите прогноз.':forecast?'Новых входов по этим условиям пока нет.':'Нет совпадений. Измените фильтры или область.')+'</p>';
   for(const entry of rows.slice(page*perPage,(page+1)*perPage)){
     const s=forecast?byId.get(entry[0]):entry;
     const h=forecast?entry[3]:s.pos[2],v=forecast?entry[4]:s.pos[3];
@@ -321,7 +369,7 @@ function showArchive(r){
     (r.failures||r.skipped?line('Ошибки / пропуски',r.failures+' / '+r.skipped):'')+
     line('Без координат',fmt(r.missing.length))+line('Удалено старых измерений',fmt(r.removed))+
     (r.measured?line('База и индексы, оценка',mb(r.used)+' / '+mb(r.quota)):'')+
-    '<p>Все объекты с координатами · снимки position_frames. При заполнении 96% квоты удаляются самые старые измерения.</p>';
+    '<p>Каждые 10 с сохраняется один снимок всех корректных позиций. При заполнении 96% квоты удаляются старейшие измерения. Для графиков выберите спутник и нажмите «История».</p>';
 }
 function showSync(status,old){
   showArchive(status.recording);

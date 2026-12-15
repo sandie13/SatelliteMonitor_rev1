@@ -105,12 +105,25 @@ class Catalog:
         tracks = unit(states[..., 0], states[..., 1])
         results = []
         for i, enter, leave in intervals(tracks, vertices):
+            # Нулевой вход означает, что объект уже был внутри в момент расчёта.
+            # Если он выйдет и вернётся, повторный вход остаётся в прогнозе.
+            if enter <= 0:
+                continue
             pos = states[i]
             k = min(int(enter), len(times)-2)
             h, speed = pos[k, 2:] + (pos[k+1, 2:]-pos[k, 2:])*(enter-k)
             if np.isfinite(h+speed):
+                # Трасса доступна сразу, даже когда уточнение границ задерживается.
+                # Интерполяция единичных векторов корректна и у 180-го меридиана.
+                def endpoint(t):
+                    j = min(int(t), len(times)-2)
+                    v = tracks[i, j]*(1-(t-j)) + tracks[i, j+1]*(t-j)
+                    return [round(float(np.degrees(np.arctan2(v[1], v[0]))), 6),
+                            round(float(np.degrees(np.arctan2(v[2], np.hypot(*v[:2])))), 6)]
+                line = [endpoint(enter), *pos[int(enter)+1:int(np.ceil(leave)), :2].round(6).tolist(),
+                        endpoint(leave)]
                 results.append([self.meta[i][0], start+float(enter*20), start+float(leave*20),
-                                round(h, 2), round(speed, 4)])
+                                round(h, 2), round(speed, 4), line])
         return sorted(results, key=lambda row: row[1])
 
 

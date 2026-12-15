@@ -12,13 +12,14 @@ from urllib.parse import urlsplit, parse_qs
 
 import numpy as np
 from dotenv import load_dotenv
-from pymongo import MongoClient
+from pymongo import MongoClient, timeout
+from pymongo.errors import AutoReconnect
 from skyfield.api import wgs84
 from datetime import datetime, timezone, timedelta
 from functools import lru_cache
 
 from orbital_sync import Synchronizer, encode
-from position_history import Recorder, samples
+from position_history import Recorder, samples, unpack_frames
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / 'monitor'
@@ -26,24 +27,70 @@ WEB = ROOT / 'monitor'
 
 @lru_cache(maxsize=1)
 def history_client():
-    return MongoClient(os.environ['MONGODB_URI'], serverSelectionTimeoutMS=5000,
+    return MongoClient(os.environ['MONGODB_URI'], serverSelectionTimeoutMS=8000,
                        socketTimeoutMS=12000)
 
 
-def read_history(sid, hours, summary=False):
+def read_history(sid, hours, summary=False, recorder=None):
     end = datetime.now(timezone.utc)
-    query = {'satellite_id': sid, 'timestamp': {'$gte': end-timedelta(hours=hours), '$lte': end}}
-    db = history_client().satellite_monitor
-    cursor = db.positions.find(query, {'_id': 0, 'timestamp': 1, 'altitude_km': 1, 'speed_km_s': 1}
-                               ).sort('timestamp', 1).max_time_ms(15000)
-    values = {int(r['timestamp'].replace(tzinfo=timezone.utc).timestamp()):
-              [r['altitude_km'], r['speed_km_s']] for r in cursor}
-    for t, h, v, _, _ in samples(db.position_frames, sid, int(end.timestamp())-hours*3600, int(end.timestamp())):
-        values[t] = [h, v]
+    since = end-timedelta(hours=hours) if hours else datetime.fromtimestamp(0, timezone.utc)
+    query = {'satellite_id': sid, 'timestamp': {'$gte': since, '$lte': end}}
+    start = int(since.timestamp())
+    values = {}
+    warnings = []
+    def frames(db):
+        for t, h, v, _, _ in samples(db.position_frames, sid, start, int(end.timestamp())):
+            values[t] = [h, v]
+
+    def legacy(db):
+        cursor = db.positions.find(query, {'_id': 0, 'timestamp': 1, 'altitude_km': 1,
+                                             'speed_km_s': 1}).sort('timestamp', 1)
+        for row in cursor:
+            t = row['timestamp'].replace(tzinfo=timezone.utc).timestamp()
+            values.setdefault(t, [row['altitude_km'], row['speed_km_s']])
+
+    if os.getenv('MONGODB_URI'):
+        # Единый бюджет времени. Сбой старой коллекции не скрывает новые снимки.
+        with timeout(45 if hours is None else 18):
+            for reader, name in [(frames, 'position_frames'), (legacy, 'positions')]:
+                for attempt in range(2):
+                    try:
+                        reader(history_client().satellite_monitor)
+                        break
+                    except Exception as exc:
+                        if isinstance(exc, AutoReconnect) and attempt == 0:
+                            continue
+                        print('История', name, type(exc).__name__, flush=True)
+                        warnings.append(name)
+                        break
+    else:
+        warnings.append('no_config')
+    cached = 0
+    if recorder is not None and (warnings or recorder.status['state'] == 'error'):
+        for t, h, v, _, _ in unpack_frames(list(recorder.recent), sid):
+            if start <= t <= end.timestamp() and t not in values:
+                values[t] = [h, v]
+                cached += 1
+    if not summary and warnings and not values:
+        raise RuntimeError('Не удалось прочитать архив')
     if not summary:
-        return [[t, *values[t]] for t in sorted(values)[-5000:]]
+        times = sorted(values)
+        return [[t, *values[t]] for t in (times if hours is None else times[-5000:])]
     if not values:
-        return dict(rows=[], count=0)
+        return dict(rows=[], count=0, warnings=warnings, cached=cached)
+    if hours is None:
+        # Полная детализация для просмотра каждой серии в собственном масштабе.
+        times = sorted(values)
+        series = []
+        for i, t in enumerate(times):
+            if not i or t-times[i-1] > 60:
+                series.append([i, i+1])
+            else:
+                series[-1][1] = i+1
+        data = np.asarray(list(values.values()))
+        return dict(rows=[[t, *values[t]] for t in times], count=len(times), step=1,
+                    series=series, end=times[-1], warnings=warnings, cached=cached,
+                    limits=np.stack((data.min(axis=0), data.max(axis=0)), axis=1).tolist())
     step = {1: 1, 6: 1, 24: 60, 168: 300}[hours]
     groups = {}
     for t in sorted(values):
@@ -54,7 +101,7 @@ def read_history(sid, hours, summary=False):
         bucket[3] += 1
     data = np.array(list(values.values()))
     return dict(rows=[[t, h/n, v/n] for t, h, v, n in groups.values()],
-                count=len(values), step=step, end=max(values),
+                count=len(values), step=step, end=max(values), warnings=warnings, cached=cached,
                 limits=np.stack((data.min(axis=0), data.max(axis=0)), axis=1).tolist())
 
 
@@ -143,14 +190,15 @@ def serve(orbit_geometry):
                                                        geo.latitude.degrees], axis=1).tolist()))
                 if url.path == '/history':
                     sid = int(args['id'][0])
-                    hours = int(args['hours'][0])
-                    if sid not in catalog.sats or hours not in (1, 6, 24, 168):
+                    hours = None if args['hours'][0] == 'all' else int(args['hours'][0])
+                    if sid not in catalog.sats or hours not in (None, 1, 6, 24, 168):
                         raise ValueError()
                     try:
-                        data = read_history(sid, hours, args.get('summary') == ['1'])
-                    except Exception:
-                        return self.reply(b'{}', status=503)
-                    return self.reply(encode(data))
+                        data = read_history(sid, hours, args.get('summary') == ['1'], recorder)
+                        return self.reply(encode(data))
+                    except Exception as exc:
+                        print('Ошибка истории:', type(exc).__name__, flush=True)
+                        return self.reply(encode({'error': 'history_read'}), status=503)
                 if url.path == '/forecast':
                     vertices = parse_vertices(args)
                     minutes = int(args['minutes'][0])

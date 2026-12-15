@@ -82,6 +82,58 @@ class HistoryTest(unittest.TestCase):
         trim.assert_called_once()
         self.assertEqual(self.writer.status['total'], 2000)
 
+    @patch.dict('os.environ', {'MONGODB_URI': 'test'})
+    @patch('dashboard.history_client')
+    def test_history_partial_failure_and_cache(self, make_client):
+        from dashboard import read_history
+        import time
+        now = int(time.time()) - 1
+        db = make_client.return_value.satellite_monitor
+        frame = measurements(generation(), now)
+        db.position_frames.find.return_value = Cursor([frame])
+        db.positions.find.side_effect = OperationFailure('legacy')
+        result = read_history(50825, 1, True, self.writer)
+        self.assertEqual(result['warnings'], ['positions'])
+        self.assertEqual(result['count'], 1)
+        self.writer.recent.append(frame)
+        db.position_frames.find.side_effect = OperationFailure('offline')
+        result = read_history(50825, 1, True, self.writer)
+        self.assertEqual(result['cached'], 1)
+        self.assertEqual(result['rows'][0][1], 402.443)
+
+    @patch.dict('os.environ', {'MONGODB_URI': 'test'})
+    @patch('dashboard.history_client')
+    def test_history_retries_connection(self, make_client):
+        from dashboard import read_history
+        from pymongo.errors import AutoReconnect
+        db = make_client.return_value.satellite_monitor
+        db.position_frames.find.side_effect = [AutoReconnect(), Cursor()]
+        db.positions.find.return_value = Mock()
+        db.positions.find.return_value.sort.return_value = []
+        result = read_history(50825, 1, True, self.writer)
+        self.assertEqual(result['warnings'], [])
+        self.assertEqual(result['count'], 0)
+        self.assertEqual(db.position_frames.find.call_count, 2)
+
+    @patch.dict('os.environ', {'MONGODB_URI': 'test'})
+    @patch('dashboard.history_client')
+    def test_all_history_includes_old_data_and_separates_sessions(self, make_client):
+        from dashboard import read_history
+        import time
+        now = int(time.time()) - 1
+        db = make_client.return_value.satellite_monitor
+        db.position_frames.find.return_value = Cursor([measurements(generation(), now)])
+        start = now - 12*86400
+        db.positions.find.return_value.sort.return_value = [
+            dict(timestamp=datetime.fromtimestamp(start+i*10, timezone.utc),
+                 altitude_km=400, speed_km_s=7.6) for i in range(5001)]
+        result = read_history(50825, None, True, self.writer)
+        self.assertEqual(result['series'], [[0, 5001], [5001, 5002]])
+        self.assertEqual(result['count'], 5002)
+        self.assertEqual(result['rows'][0][0], start)
+        self.assertEqual(result['end'], now)
+        self.assertEqual(db.positions.find.call_args.args[0]['satellite_id'], 50825)
+
     def test_duplicate(self):
         self.db.position_frames.insert_one.side_effect = DuplicateKeyError('duplicate')
         self.db.position_frames.find_one.return_value = {'count': 2000, 'missing': [1]}

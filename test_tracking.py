@@ -62,6 +62,25 @@ class TrackingTest(unittest.TestCase):
         self.assertAlmostEqual(path['exit'], 1008, places=4)
         self.assertFalse(path['before'] or path['after'])
 
+    def test_forecast_skips_current_and_keeps_reentry(self):
+        class Crossing:
+            meta = [[1], [2]]
+            def positions(self, seconds):
+                states = np.zeros((2, len(seconds), 4))
+                states[:, :, 2:] = [430, 7.6]
+                # Первый аппарат уже внутри, второй выходит и возвращается.
+                states[1, 1:4, 0] = 2
+                states[1, 5:, 0] = -2
+                return states
+        region = [(-1,-1),(1,-1),(1,1),(-1,1)]
+        rows = Catalog.predict(Crossing(), region, 1000, 5)
+        self.assertEqual(len(rows), 1)
+        sid, enter, leave, _, _, line = rows[0]
+        self.assertEqual(sid, 2)
+        self.assertTrue(1000 < enter < leave)
+        self.assertAlmostEqual(line[0][0], 1, places=3)
+        self.assertAlmostEqual(line[-1][0], -1, places=3)
+
     def test_positions(self):
         # Синтетическая низкая орбита для сравнения с эталонным расчётом Skyfield.
         model = dict(OBJECT_NAME='TEST', OBJECT_ID='2024-001A', NORAD_CAT_ID='12345',

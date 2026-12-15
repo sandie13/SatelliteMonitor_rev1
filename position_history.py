@@ -1,4 +1,5 @@
 """Один атомарный снимок всех корректных позиций каждые 10 секунд."""
+from collections import deque
 import os
 import time
 import zlib
@@ -42,7 +43,12 @@ def samples(collection, sid, start, end):
     key = str(sid % BLOCKS)
     cursor = collection.find({'_id': {'$gte': start, '$lte': end}},
                              {'blocks.'+key: 1}).sort('_id', 1).batch_size(1024)
-    for frame in cursor:
+    yield from unpack_frames(cursor, sid)
+
+
+def unpack_frames(frames, sid):
+    key = str(sid % BLOCKS)
+    for frame in frames:
         block = frame.get('blocks', {}).get(key)
         if block:
             data = np.frombuffer(zlib.decompress(block), dtype='u1').reshape(20, -1).T.copy().view('<i4')
@@ -94,6 +100,7 @@ def insert_frame(db, frame):
 
 class Recorder:
     def __init__(self, sync, client):
+        self.recent = deque(maxlen=60)
         self.sync = sync
         self.client = client
         self.status = dict(state='waiting', interval=INTERVAL, quota=QUOTA, high=HIGH,
@@ -114,6 +121,8 @@ class Recorder:
 
     def record(self, second):
         frame = measurements(self.sync.current, second)
+        # До десяти минут расчётов для просмотра во время перебоев связи.
+        self.recent.append(frame)
         db = self.client().satellite_monitor
         if second >= self.stats_due:
             self.stats_due = second+60

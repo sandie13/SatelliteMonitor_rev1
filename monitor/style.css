@@ -121,3 +121,10 @@ summary{font-size:13px;color:var(--a);cursor:pointer}
 #archive small{font-size:12px}
 #archive .error,#archive .late,nav button.warn{color:#ffc36a}
 #archive .ok{color:#80bd98}
+#history>.line{flex-wrap:wrap}
+#history>.line strong{font-size:13px;margin-right:auto}
+#sessions{max-height:210px;overflow:auto;margin-top:8px;scrollbar-width:thin}
+#sessions button{display:flex;justify-content:space-between;text-align:left;width:100%;height:auto;min-height:34px;padding:6px;gap:6px}
+#sessions small{display:block;font-size:11px;text-align:center;padding:5px}
+#sessions b{white-space:nowrap}
+#historyPlots{scroll-margin:10px}
