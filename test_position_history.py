@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import numpy as np
 from pymongo.errors import DuplicateKeyError, OperationFailure
 
-from position_history import Recorder, measurements, samples, oldest_batch, HIGH
+from position_history import Recorder, measurements, samples, oldest_batch, HIGH, QUOTA, error_label
 
 
 class Cursor(list):
@@ -60,10 +60,37 @@ class HistoryTest(unittest.TestCase):
     def setUp(self):
         self.db = Mock()
         self.writer = Recorder(Mock(current=generation()), lambda: SimpleNamespace(satellite_monitor=self.db))
-        self.db.command.return_value = dict(dataSize=HIGH-1, indexSize=0)
+        self.db.command.return_value = dict(dataSize=0, indexSize=0)
+
+    @patch.dict('os.environ', {'HISTORY_ROTATION': '0'})
+    def test_pause_resume(self):
+        writer = Recorder(self.writer.sync, self.writer.client)
+        self.db.command.side_effect = [{'atlasSize': HIGH}, {'atlasSize': HIGH-1}]
+        writer.record(1000)
+        writer.record(1010)
+        self.db.position_frames.insert_one.assert_not_called()
+        self.assertEqual(writer.status['scope'], 'cluster')
+        writer.record(1060)
+        self.assertEqual(writer.status['state'], 'ok')
+        self.assertIsNone(writer.status['error'])
+        self.db.position_frames.delete_many.assert_not_called()
+
+    @patch('position_history.oldest_batch', return_value=1000)
+    def test_rotation_stops_below_70_percent(self, trim):
+        self.writer.rotate = True
+        self.db.command.side_effect = [{'atlasSize': QUOTA*p//100} for p in (80, 75, 69, 75)]
+        for t in (1000, 1010, 1020, 1080):
+            self.writer.record(t)
+        self.assertEqual(trim.call_count, 2)
+
+    def test_quota_message(self):
+        self.assertIn('лимита', error_label(OperationFailure('over your space quota', 8000)))
+        self.assertNotIn('лимита', error_label(OperationFailure('bad auth', 8000)))
 
     @patch('position_history.oldest_batch', return_value=2000)
     def test_limit(self, trim):
+        self.writer.rotate = True
+        self.db.command.return_value['dataSize'] = QUOTA * 80 // 100 - 1
         self.writer.record(1000)
         trim.assert_not_called()
         self.db.command.return_value['indexSize'] = 1
@@ -73,6 +100,7 @@ class HistoryTest(unittest.TestCase):
 
     @patch('position_history.oldest_batch', return_value=1000)
     def test_quota_only(self, trim):
+        self.writer.rotate = True
         insert = self.db.position_frames.insert_one
         insert.side_effect = [OperationFailure('not authorized'), OperationFailure('over your space quota'), Mock()]
         with self.assertRaises(OperationFailure):
