@@ -75,13 +75,14 @@ class SyncTest(unittest.TestCase):
             self.assertEqual(saved, sync.CACHE.read_bytes())
 
     def test_write_failure_and_recovery(self):
-        with patch.object(sync, 'download', return_value=feed(self.rows)):
+        with patch.object(sync, 'download', return_value=feed(self.rows)) as download:
             with patch.object(sync, 'persist', side_effect=RuntimeError()):
                 self.manager.refresh()
             self.assertIs(self.manager.current, self.first)
             self.assertEqual(self.manager.status['state'], 'error')
             self.manager.refresh()
             self.assertEqual(self.manager.status['state'], 'ok')
+            download.assert_called_once()
             self.assertEqual(self.manager.status['counts']['updated'], 0)
 
     def test_concurrent_refresh_is_skipped(self):
