@@ -362,14 +362,14 @@ function showArchive(r){
   const mb=bytes=>(bytes/1000000).toFixed(1)+' МБ';
   $('analytics').classList.toggle('warn',state==='error'||state==='late');
   $('archive').innerHTML='<div class="line"><strong>MongoDB · История</strong><small class="'+state+'">'+labels[state]+'</small></div>'+
-    (state==='error'?'<p class="error">'+esc(r.error)+' · проверьте доступ и лимит места</p>':'')+
+    (state==='error'?'<p class="error">'+esc(r.error)+'</p>':'')+
     line('Последняя запись, UTC',r.last?date(r.last)+' '+utc(r.last):'—')+
     line('Пакет / интервал',fmt(r.batch)+' / '+r.interval+' с')+
     line('Добавлено за запуск',fmt(r.total))+
     (r.failures||r.skipped?line('Ошибки / пропуски',r.failures+' / '+r.skipped):'')+
-    line('Без координат',fmt(r.missing.length))+line('Удалено старых измерений',fmt(r.removed))+
-    (r.measured?line('База и индексы, оценка',mb(r.used)+' / '+mb(r.quota)):'')+
-    '<p>Каждые 10 с сохраняется один снимок всех корректных позиций. При заполнении 96% квоты удаляются старейшие измерения. Для графиков выберите спутник и нажмите «История».</p>';
+    line('Без координат',fmt(r.missing.length))+(r.rotation?line('Удалено измерений',fmt(r.removed)):'')+
+    (r.measured?line(r.scope==='cluster'?'Весь кластер Atlas':'Только база, оценка',mb(r.used)+' / '+mb(r.quota)):'')+
+    '<p>Каждые 10 с сохраняется один снимок всех корректных позиций. '+(r.rotation?'Ротация с 80% до 70% квоты. Старые измерения удаляются.':'При 96% квоты запись приостанавливается. Проверка места каждую минуту. Во время паузы до 60 снимков остаются только в памяти.')+' Для графиков выберите спутник и нажмите «История».</p>';
 }
 function showSync(status,old){
   showArchive(status.recording);
@@ -377,7 +377,7 @@ function showSync(status,old){
   const stamp=t=>t?date(t)+' '+utc(t):'Нет данных';
   const line=(name,value)=>'<div class="line"><span>'+name+'</span>'+value+'</div>';
   $('syncButton').className=status.warning?'warn':status.state;
-  $('syncButton').querySelector('span').textContent=status.warning?'Сбой обновления':status.state==='running'?'Обновление…':'Каталог';
+  $('syncButton').querySelector('span').textContent=status.warning?'Каталог ⚠':status.state==='running'?'Обновление…':'Каталог';
   $('syncInfo').innerHTML='<p>'+label[status.state]+' · каждые 6 часов</p>'+
     (status.warning?'<p class="warn">'+esc(status.warning)+'</p>':'')+
     line('Последняя, UTC',stamp(status.last))+line('Следующая, UTC',status.state==='running'?'После завершения':stamp(status.next))+
