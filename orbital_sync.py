@@ -13,6 +13,7 @@ from pymongo import MongoClient, UpdateOne
 
 from catalog import URL, parse_catalog
 from tracking import Catalog
+from position_history import error_label
 
 INTERVAL = 6 * 3600
 CACHE = Path(__file__).with_name('.omm-cache.json')
@@ -125,6 +126,7 @@ def persist(records):
 
 class Synchronizer:
     def __init__(self, generation, last=None, counts=None):
+        self.pending = None
         self.current = generation
         self.stop = Event()
         self.lock = Lock()
@@ -163,7 +165,8 @@ class Synchronizer:
                 persist(records)
             except Exception as exc:
                 print('MongoDB:', type(exc).__name__)
-                sync.status['warning'] = 'Новая копия доступна только локально'
+                sync.status.update(state='error', next=int(time.time())+300,
+                                   warning='Каталог доступен локально. MongoDB — '+error_label(exc))
         elif saved.get('version') == current.version:
             sync = cls(current, saved.get('last'), saved.get('counts'))
         else:
@@ -181,16 +184,23 @@ class Synchronizer:
             self.status = dict(self.status, state='running', warning=None)
             stage = 'Загрузка CelesTrak'
             try:
-                text = download()
-                stage = 'Проверка каталога'
-                candidate, records, counts = prepare(text, self.current.rows, int(time.time()))
+                if self.pending and self.pending[0] > time.time():
+                    _, candidate, records, counts = self.pending
+                else:
+                    self.pending = None
+                    text = download()
+                    stage = 'Проверка каталога'
+                    candidate, records, counts = prepare(text, self.current.rows, int(time.time()))
+                    self.pending = (time.time()+INTERVAL, candidate, records, counts)
                 stage = 'Запись MongoDB'
                 persist(records)
             except Exception as exc:
-                self.status = dict(self.status, state='error', next=int(time.time())+INTERVAL,
-                                   warning=stage+' — ошибка. Сохранены предыдущие данные.')
-                print(stage, type(exc).__name__, flush=True)
+                delay = 300 if self.pending else INTERVAL
+                self.status = dict(self.status, state='error', next=int(time.time())+delay,
+                                   warning=stage+' — '+error_label(exc)+'. Сохранены предыдущие данные.')
+                print(self.status['warning'], flush=True)
                 return
+            self.pending = None
             self.current = candidate
             now = int(time.time())
             self.status = dict(state='ok', last=now, next=now+INTERVAL, counts=counts, warning=None)
