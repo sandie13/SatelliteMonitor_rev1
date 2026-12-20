@@ -82,6 +82,26 @@ def oldest_batch(db, second):
     return 0
 
 
+def storage_usage(db):
+    """На Atlas учитываем все базы. В других окружениях показываем оценку."""
+    try:
+        return int(db.command('atlasSize')['atlasSize']), 'cluster'
+    except (OperationFailure, KeyError):
+        info = db.command('dbStats', maxTimeMS=3000)
+        return int(info['dataSize'] + info['indexSize']), 'database'
+
+
+def error_label(exc):
+    if is_quota_error(exc):
+        return 'Atlas отклонил запись из-за лимита хранилища'
+    code = getattr(exc, 'code', None)
+    if code == 13:
+        return 'Недостаточно прав MongoDB (13)'
+    if code == 18 or 'bad auth' in str(exc).lower():
+        return 'Ошибка авторизации MongoDB'
+    return type(exc).__name__ + (f' ({code})' if code else '')
+
+
 def is_quota_error(error):
     message = str(error).lower()
     return any(s in message for s in ('space quota', 'storage quota', 'disk quota exceeded',
@@ -105,6 +125,9 @@ class Recorder:
         self.client = client
         self.status = dict(state='waiting', interval=INTERVAL, quota=QUOTA, high=HIGH,
                            last=None, batch=0, total=0, failures=0, skipped=0, missing=[], removed=0)
+        self.rotate = os.getenv('HISTORY_ROTATION') == '1'
+        self.rotating = False
+        self.status.update(rotation=self.rotate)
         self.stats_due = 0
 
     def start(self):
@@ -127,23 +150,32 @@ class Recorder:
         if second >= self.stats_due:
             self.stats_due = second+60
             try:
-                info = db.command('dbStats', maxTimeMS=3000)
-                used = info['dataSize']+info['indexSize']
-                self.status = dict(self.status, measured=second, used=used)
+                used, scope = storage_usage(db)
+                self.status = dict(self.status, measured=second, used=used, scope=scope)
             except Exception as exc:
-                print('Статистика MongoDB:', type(exc).__name__, flush=True)
+                self.status = dict(self.status, measured=None, used=None, scope=None)
+                print('Статистика MongoDB:', error_label(exc), flush=True)
             else:
-                if used >= HIGH:
-                    self.trim(db, second)
+                if self.rotate:
+                    threshold = QUOTA * (70 if self.rotating else 80) // 100
+                    self.rotating = used >= threshold
+                    if self.rotating:
+                        self.trim(db, second)
+        if not self.rotate and (self.status.get('used') or 0) >= HIGH:
+            self.status = dict(self.status, state='error',
+                               error='Пауза при 96% квоты. Освободите место в Atlas.')
+            return
         try:
             inserted = insert_frame(db, frame)
         except OperationFailure as exc:
-            if not is_quota_error(exc) or not self.trim(db, second):
+            if not self.rotate or not is_quota_error(exc) or self.stats_due == 0:
+                raise
+            if not self.trim(db, second):
                 raise
             inserted = insert_frame(db, frame)
         if not inserted:
             frame = db.position_frames.find_one({'_id': second}, {'count': 1, 'missing': 1})
-        self.status = dict(self.status, state='ok', last=second, batch=frame['count'],
+        self.status = dict(self.status, state='ok', error=None, last=second, batch=frame['count'],
                            total=self.status['total']+inserted, missing=frame['missing'])
 
     def run(self):
@@ -158,8 +190,7 @@ class Recorder:
             try:
                 self.record(second)
             except Exception as exc:
-                code = getattr(exc, 'code', None)
-                msg = type(exc).__name__ + (f' ({code})' if code else '')
+                msg = error_label(exc)
                 self.status = dict(self.status, state='error', error=msg,
                                    failures=self.status['failures']+1)
                 if self.status['failures'] % 30 == 1:
